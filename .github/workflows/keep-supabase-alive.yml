@@ -1,0 +1,58 @@
+name: Keep Supabase Alive
+
+on:
+  schedule:
+    # Chạy định kỳ mỗi 3 ngày vào lúc 02:00 UTC (09:00 sáng giờ Việt Nam)
+    - cron: "0 2 */3 * *"
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ping Supabase database
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          node << 'EOF'
+          const fs = require('fs');
+          const src = fs.readFileSync('src/lib/supabase.ts', 'utf8');
+          const urlMatch = src.match(/supabaseUrl\s*=\s*['"]([^'"]+)['"]/);
+          const keyMatch = src.match(/supabaseKey\s*=\s*['"]([^'"]+)['"]/);
+
+          const url = process.env.SUPABASE_URL || (urlMatch && urlMatch[1]);
+          const key = process.env.SUPABASE_ANON_KEY || (keyMatch && keyMatch[1]);
+
+          if (!url || !key) {
+            console.error('Không tìm thấy SUPABASE_URL hoặc SUPABASE_ANON_KEY.');
+            process.exit(1);
+          }
+
+          (async () => {
+            const endpoint = `${url.replace(/\/$/, '')}/rest/v1/learned_rules?select=id&limit=1`;
+            console.log('Đang gửi truy vấn giữ kết nối tới Supabase...');
+            const res = await fetch(endpoint, {
+              method: 'GET',
+              headers: {
+                apikey: key,
+                Authorization: `Bearer ${key}`,
+              },
+            });
+
+            if (!res.ok) {
+              const body = await res.text();
+              console.error(`Ping thất bại (HTTP ${res.status}): ${body}`);
+              process.exit(1);
+            }
+
+            const data = await res.json();
+            console.log(`Supabase đang hoạt động tốt! (HTTP ${res.status}, rows=${Array.isArray(data) ? data.length : 0})`);
+          })().catch((err) => {
+            console.error('Lỗi kết nối Supabase:', err);
+            process.exit(1);
+          });
+          EOF
