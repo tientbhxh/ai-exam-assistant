@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import SettingsModal from '@/components/SettingsModal';
 import MemoryModal, { Rule } from '@/components/MemoryModal';
@@ -22,7 +22,7 @@ export default function Home() {
   const [apiKeys, setApiKeys] = useState<string[]>([]);
   const [openRouterKeys, setOpenRouterKeys] = useState<string[]>([]);
   const [provider, setProvider] = useState<'google' | 'openrouter'>('google');
-  const [selectedModel, setSelectedModel] = useState<string>('gemini-3.5-flash-lite');
+  const [selectedModel, setSelectedModel] = useState<string>('gemini-3.5-flash');
   const [smartModel, setSmartModel] = useState<string>('none');
   const [showSettings, setShowSettings] = useState(false);
   const [toast, setToast] = useState<{message: string, type: 'success'|'error'|'info'} | null>(null);
@@ -101,6 +101,14 @@ export default function Home() {
   const [messages, setMessages] = useState<any[]>([]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const handleStopGeneration = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  };
 
   const handleInputChange = (e: any) => setInput(e.target.value);
 
@@ -140,6 +148,9 @@ export default function Home() {
       }
     }
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
       await generateChatResponse(
         provider,
@@ -158,12 +169,17 @@ export default function Home() {
             }
             return copy;
           });
-        }
+        },
+        controller.signal
       );
     } catch (err: any) {
-      const providerLabel = provider === 'google' ? 'Google Gemini' : 'OpenRouter';
-      showToast(`Lỗi ${providerLabel}: ${err.message}`, "error");
-      // Xóa khung tin nhắn rỗng của AI nếu gặp lỗi ngay từ đầu
+      if (err?.name === 'UserAbortError') {
+        showToast("Đã dừng tạo phản hồi.", "info");
+      } else {
+        const providerLabel = provider === 'google' ? 'Google Gemini' : 'OpenRouter';
+        showToast(`Lỗi ${providerLabel}: ${err.message}`, "error");
+      }
+      // Xóa khung tin nhắn rỗng của AI nếu gặp lỗi hoặc dừng trước khi có chữ
       setMessages(prev => {
         const last = prev[prev.length - 1];
         if (last && last.id === assistantMessageId && !last.content) {
@@ -172,6 +188,9 @@ export default function Home() {
         return prev;
       });
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setIsLoading(false);
     }
   };
@@ -540,6 +559,7 @@ Hãy xác nhận bạn đã hiểu cấu trúc này, tóm tắt các quy tắc b
             handleSubmit={onSubmit}
             isLoading={isLoading}
             onButtonClick={onButtonClick}
+            onStopGeneration={handleStopGeneration}
             sessionState={sessionState}
             onStartSession={handleStartSession}
             onEndSession={handleEndSession}

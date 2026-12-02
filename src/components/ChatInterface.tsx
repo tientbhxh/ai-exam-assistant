@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useRef, useEffect } from 'react';
-import { Send, Loader2, PlayCircle, CheckCircle } from 'lucide-react';
+import React, { useRef, useEffect, useState } from 'react';
+import { Send, Loader2, PlayCircle, CheckCircle, Square } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
 interface ChatInterfaceProps {
@@ -11,15 +11,29 @@ interface ChatInterfaceProps {
   handleSubmit: (e: any) => void;
   isLoading: boolean;
   onButtonClick?: (text: string) => void;
+  onStopGeneration?: () => void;
   sessionState: 'idle' | 'active' | 'review';
   onStartSession: () => void;
   onEndSession: () => void;
 }
 
 export default function ChatInterface({ 
-  messages, input, handleInputChange, handleSubmit, isLoading, onButtonClick, sessionState, onStartSession, onEndSession 
+  messages, input, handleInputChange, handleSubmit, isLoading, onButtonClick, onStopGeneration, sessionState, onStartSession, onEndSession 
 }: ChatInterfaceProps) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    if (!isLoading) {
+      setElapsedSeconds(0);
+      return;
+    }
+    const startTime = Date.now();
+    const timer = setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startTime) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isLoading]);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -82,10 +96,22 @@ export default function ChatInterface({
                 }`}
               >
                 {m.content === '' && isLoading ? (
-                  <div className="flex items-center space-x-1.5 px-1 py-1 h-5">
-                    <div className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
-                    <div className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
-                    <div className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+                  <div className="flex flex-col gap-1 px-1 py-0.5">
+                    <div className="flex items-center space-x-2">
+                      <div className="flex items-center space-x-1">
+                        <div className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
+                        <div className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
+                        <div className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+                      </div>
+                      <span className="text-xs text-slate-500 font-medium">
+                        Đang suy nghĩ... ({elapsedSeconds}s)
+                      </span>
+                    </div>
+                    {elapsedSeconds >= 20 && (
+                      <span className="text-[11px] text-slate-400">
+                        AI đang xử lý yêu cầu phức tạp, vui lòng đợi thêm hoặc bấm Dừng.
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <div className="prose prose-sm max-w-none prose-p:leading-relaxed">
@@ -127,13 +153,24 @@ export default function ChatInterface({
             className="w-full bg-slate-50 border border-slate-300 text-sm rounded-full pl-4 pr-12 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500 transition-all shadow-sm"
             disabled={isLoading || sessionState !== 'active'}
           />
-          <button 
-            type="submit"
-            disabled={isLoading || !input?.trim() || sessionState !== 'active'}
-            className="absolute right-1.5 p-2 bg-blue-600 text-white rounded-full hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed transition-all flex items-center justify-center shadow-sm"
-          >
-            <Send size={16} className="-ml-0.5" />
-          </button>
+          {isLoading ? (
+            <button
+              type="button"
+              onClick={onStopGeneration}
+              title="Dừng phản hồi"
+              className="absolute right-1.5 p-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition-all flex items-center justify-center shadow-sm"
+            >
+              <Square size={14} className="fill-current" />
+            </button>
+          ) : (
+            <button 
+              type="submit"
+              disabled={!input?.trim() || sessionState !== 'active'}
+              className="absolute right-1.5 p-2 bg-blue-600 text-white rounded-full hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed transition-all flex items-center justify-center shadow-sm"
+            >
+              <Send size={16} className="-ml-0.5" />
+            </button>
+          )}
         </form>
       </div>
     </div>

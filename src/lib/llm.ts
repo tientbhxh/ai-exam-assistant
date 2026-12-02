@@ -43,6 +43,32 @@ function formatGoogleError(error: any, modelName: string): string {
   return rawMsg.length > 220 ? rawMsg.slice(0, 220) + '...' : rawMsg;
 }
 
+const FIRST_TOKEN_TIMEOUT_MS = 120_000; // 120 giây an toàn cho tác vụ suy nghĩ sâu
+
+function createUserAbortError(): Error {
+  const err = new Error('Đã dừng tạo phản hồi.');
+  err.name = 'UserAbortError';
+  return err;
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createUserAbortError());
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createUserAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function generateChatResponse(
   provider: 'google' | 'openrouter',
   apiKeys: string[],
@@ -51,7 +77,8 @@ export async function generateChatResponse(
   learnedRules: Rule[],
   examMatrix: string,
   sessionState: 'idle' | 'active' | 'review',
-  onUpdate: (text: string) => void
+  onUpdate: (text: string) => void,
+  externalSignal?: AbortSignal
 ) {
   let lastError: any = null;
 
@@ -128,6 +155,20 @@ Nhiệm vụ của bạn:
     for (let i = 0; i < apiKeys.length; i++) {
       let retries = 2; // Tự động thử lại 2 lần nếu bị 503 High Demand
       while (retries >= 0) {
+        if (externalSignal?.aborted) {
+          throw createUserAbortError();
+        }
+
+        const requestController = new AbortController();
+        let timedOut = false;
+        let timeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+          timedOut = true;
+          requestController.abort();
+        }, FIRST_TOKEN_TIMEOUT_MS);
+
+        const onExternalAbort = () => requestController.abort();
+        externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
         try {
           const genAI = new GoogleGenerativeAI(apiKeys[i]);
 
@@ -151,22 +192,41 @@ Nhiệm vụ của bạn:
             }
           });
 
-          const result = await chat.sendMessageStream(currentInput);
+          const result = await chat.sendMessageStream(currentInput, {
+            signal: requestController.signal
+          });
           
           let fullText = '';
           try {
             for await (const chunk of result.stream) {
+              if (externalSignal?.aborted) {
+                throw createUserAbortError();
+              }
               const chunkText = chunk.text();
+              if (chunkText && timeoutId) {
+                clearTimeout(timeoutId);
+                timeoutId = null;
+              }
               fullText += chunkText;
               onUpdate(fullText);
             }
           } catch (streamErr: any) {
+            if (externalSignal?.aborted || streamErr?.name === 'UserAbortError') {
+              throw createUserAbortError();
+            }
             console.warn("Stream parse error (returning partial text):", streamErr);
             if (fullText.trim().length === 0) throw streamErr;
           }
           
           return fullText;
         } catch (error: any) {
+          if (externalSignal?.aborted || error?.name === 'UserAbortError') {
+            throw createUserAbortError();
+          }
+          if (timedOut) {
+            throw new Error(`Mô hình "${finalModelName}" không phản hồi sau ${FIRST_TOKEN_TIMEOUT_MS / 1000} giây (quá thời gian chờ). Vui lòng thử lại hoặc chuyển tạm sang Gemini 3.5 Flash Lite.`);
+          }
+
           console.error(`Google API Error with key index ${i} (Retries left: ${retries}):`, error);
           lastError = error;
           const msg = (error.message || '').toLowerCase();
@@ -181,7 +241,7 @@ Nhiệm vụ của bạn:
           if (msg.includes('503') || msg.includes('overloaded') || msg.includes('high demand') || msg.includes('fetch failed')) {
             if (retries > 0) {
               console.log(`503 High Demand (Google). Đang chờ 3 giây để thử lại...`);
-              await new Promise(resolve => setTimeout(resolve, 3000));
+              await waitWithAbort(3000, externalSignal);
               retries--;
               continue; 
             }
@@ -193,6 +253,9 @@ Nhiệm vụ của bạn:
             console.log(`Auto-rotating Google API Key... Switching to key index ${i + 1}`);
           }
           break; 
+        } finally {
+          if (timeoutId) clearTimeout(timeoutId);
+          externalSignal?.removeEventListener('abort', onExternalAbort);
         }
       }
     }
@@ -215,6 +278,20 @@ Nhiệm vụ của bạn:
     for (let i = 0; i < apiKeys.length; i++) {
       let retries = 2;
       while (retries >= 0) {
+        if (externalSignal?.aborted) {
+          throw createUserAbortError();
+        }
+
+        const requestController = new AbortController();
+        let timedOut = false;
+        let timeoutId: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+          timedOut = true;
+          requestController.abort();
+        }, FIRST_TOKEN_TIMEOUT_MS);
+
+        const onExternalAbort = () => requestController.abort();
+        externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
         try {
           const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
             method: 'POST',
@@ -224,6 +301,7 @@ Nhiệm vụ của bạn:
               'X-Title': 'Sunnie AI Exam Assistant',
               'Content-Type': 'application/json'
             },
+            signal: requestController.signal,
             body: JSON.stringify({
               model: modelName,
               messages: openRouterMessages,
@@ -245,6 +323,10 @@ Nhiệm vụ của bạn:
           let fullText = '';
           
           while (true) {
+            if (externalSignal?.aborted) {
+              await reader.cancel().catch(() => {});
+              throw createUserAbortError();
+            }
             const { value, done } = await reader.read();
             if (done) break;
             
@@ -260,6 +342,10 @@ Nhiệm vụ của bạn:
                   const parsed = JSON.parse(dataStr);
                   const content = parsed.choices?.[0]?.delta?.content || '';
                   if (content) {
+                    if (timeoutId) {
+                      clearTimeout(timeoutId);
+                      timeoutId = null;
+                    }
                     fullText += content;
                     onUpdate(fullText);
                   }
@@ -273,6 +359,13 @@ Nhiệm vụ của bạn:
           
           return fullText;
         } catch (error: any) {
+          if (externalSignal?.aborted || error?.name === 'UserAbortError') {
+            throw createUserAbortError();
+          }
+          if (timedOut) {
+            throw new Error(`Mô hình OpenRouter "${modelName}" không phản hồi sau ${FIRST_TOKEN_TIMEOUT_MS / 1000} giây (quá thời gian chờ). Vui lòng thử lại.`);
+          }
+
           console.error(`OpenRouter API Error with key index ${i} (Retries left: ${retries}):`, error);
           lastError = error;
           const msg = (error.message || '').toLowerCase();
@@ -280,7 +373,7 @@ Nhiệm vụ của bạn:
           if (msg.includes('503') || msg.includes('overloaded') || msg.includes('fetch failed') || msg.includes('502')) {
             if (retries > 0) {
               console.log(`OpenRouter Server Error. Đang chờ 3 giây để thử lại...`);
-              await new Promise(resolve => setTimeout(resolve, 3000));
+              await waitWithAbort(3000, externalSignal);
               retries--;
               continue;
             }
@@ -290,6 +383,9 @@ Nhiệm vụ của bạn:
              console.log(`Auto-rotating OpenRouter API Key... Switching to key index ${i + 1}`);
           }
           break;
+        } finally {
+          if (timeoutId) clearTimeout(timeoutId);
+          externalSignal?.removeEventListener('abort', onExternalAbort);
         }
       }
     }
