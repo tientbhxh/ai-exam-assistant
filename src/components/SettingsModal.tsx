@@ -72,15 +72,54 @@ export default function SettingsModal({
       const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${key}`);
       const data = await res.json();
       if (res.ok) {
+        const EXCLUDED_KEYWORDS = [
+          'tts',
+          'image',
+          'imagen',
+          'nano-banana',
+          'lyria',
+          'veo',
+          'robotics',
+          'computer-use',
+          'transcribe',
+          'embedding',
+          'aqa',
+          'deep-research',
+          'antigravity',
+          'customtools'
+        ];
+
+        const PRIORITY_MODELS = [
+          'gemini-3.5-flash-lite',
+          'gemini-3.5-flash',
+          'gemini-flash-lite-latest',
+          'gemini-flash-latest',
+          'gemini-3.6-flash',
+          'gemini-3.7-flash',
+          'gemini-3.8-flash',
+          'gemini-3-flash-preview'
+        ];
+
         const validModels = (data.models || [])
-          .filter((model: any) => 
-            model.supportedGenerationMethods && 
-            model.supportedGenerationMethods.includes('generateContent')
-          )
+          .filter((model: any) => {
+            if (!model.supportedGenerationMethods || !model.supportedGenerationMethods.includes('generateContent')) {
+              return false;
+            }
+            const id = (model.name || '').replace('models/', '').toLowerCase();
+            return !EXCLUDED_KEYWORDS.some((kw) => id.includes(kw));
+          })
           .map((model: any) => ({
             id: model.name.replace('models/', ''),
             name: model.displayName || model.name.replace('models/', '')
-          }));
+          }))
+          .sort((a: any, b: any) => {
+            const idxA = PRIORITY_MODELS.indexOf(a.id);
+            const idxB = PRIORITY_MODELS.indexOf(b.id);
+            if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+            if (idxA !== -1) return -1;
+            if (idxB !== -1) return 1;
+            return a.name.localeCompare(b.name);
+          });
           
         setAvailableModelsGoogle(validModels);
         if (validModels.length > 0 && activeTab === 'google') {

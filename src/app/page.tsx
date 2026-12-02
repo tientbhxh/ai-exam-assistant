@@ -22,7 +22,7 @@ export default function Home() {
   const [apiKeys, setApiKeys] = useState<string[]>([]);
   const [openRouterKeys, setOpenRouterKeys] = useState<string[]>([]);
   const [provider, setProvider] = useState<'google' | 'openrouter'>('google');
-  const [selectedModel, setSelectedModel] = useState<string>('gemini-3.5-flash');
+  const [selectedModel, setSelectedModel] = useState<string>('gemini-3.5-flash-lite');
   const [smartModel, setSmartModel] = useState<string>('none');
   const [showSettings, setShowSettings] = useState(false);
   const [toast, setToast] = useState<{message: string, type: 'success'|'error'|'info'} | null>(null);
@@ -161,7 +161,16 @@ export default function Home() {
         }
       );
     } catch (err: any) {
-      showToast("Lỗi từ Google Gemini: " + err.message, "error");
+      const providerLabel = provider === 'google' ? 'Google Gemini' : 'OpenRouter';
+      showToast(`Lỗi ${providerLabel}: ${err.message}`, "error");
+      // Xóa khung tin nhắn rỗng của AI nếu gặp lỗi ngay từ đầu
+      setMessages(prev => {
+        const last = prev[prev.length - 1];
+        if (last && last.id === assistantMessageId && !last.content) {
+          return prev.slice(0, -1);
+        }
+        return prev;
+      });
     } finally {
       setIsLoading(false);
     }
@@ -395,7 +404,7 @@ Hãy xác nhận bạn đã hiểu cấu trúc này, tóm tắt các quy tắc b
     <main className="flex h-screen w-full bg-slate-50 overflow-hidden relative">
       {/* Toast Notification */}
       {toast && (
-        <div className={`fixed top-4 left-1/2 -translate-x-1/2 z-[100] px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium animate-fade-in flex items-center transition-all ${
+        <div className={`fixed top-4 left-1/2 -translate-x-1/2 z-[100] max-w-xl px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium animate-fade-in flex items-center transition-all ${
           toast.type === 'success' ? 'bg-emerald-600 text-white' : 
           toast.type === 'error' ? 'bg-red-600 text-white' : 'bg-slate-800 text-white'
         }`}>

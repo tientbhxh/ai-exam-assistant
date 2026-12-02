@@ -12,6 +12,37 @@ Ví dụ: "Cô giáo có muốn thêm phần trắc nghiệm không? <BUTTON>Có
 TRẠNG THÁI PHIÊN LÀM VIỆC:
 `;
 
+function formatGoogleError(error: any, modelName: string): string {
+  const rawMsg = error?.message || String(error || '');
+  const msg = rawMsg.toLowerCase();
+
+  if (msg.includes('429') || msg.includes('quota') || msg.includes('rate limit') || msg.includes('too many requests')) {
+    if (msg.includes('limit: 0') || msg.includes('limit:0')) {
+      return `Mô hình "${modelName}" không có hạn mức miễn phí (Free Tier = 0). Vui lòng đổi sang mô hình khác như Gemini 3.5 Flash Lite hoặc Gemini 3.5 Flash.`;
+    }
+    return `Đã hết hạn mức (Quota 429) trên tất cả API Key cho mô hình "${modelName}". Vui lòng chờ vài phút hoặc đổi mô hình khác.`;
+  }
+
+  if (msg.includes('503') || msg.includes('overloaded') || msg.includes('high demand') || msg.includes('unavailable')) {
+    return `Mô hình "${modelName}" đang quá tải tạm thời từ phía Google (503). Vui lòng thử lại sau ít phút hoặc chuyển sang Gemini 3.5 Flash Lite.`;
+  }
+
+  if (msg.includes('404') || msg.includes('not found') || msg.includes('no longer available')) {
+    return `Mô hình "${modelName}" không còn được Google hỗ trợ (404). Vui lòng mở Cài đặt API Key, bấm "Quét Model hỗ trợ" và chọn mô hình mới.`;
+  }
+
+  if (msg.includes('api key not valid') || msg.includes('api_key_invalid') || msg.includes('401') || msg.includes('403')) {
+    return `API Key Google không hợp lệ hoặc không có quyền truy cập mô hình "${modelName}". Vui lòng kiểm tra lại trong phần Cài đặt.`;
+  }
+
+  if (msg.includes('response modalities') || msg.includes('not supported by the model')) {
+    return `Mô hình "${modelName}" không hỗ trợ trò chuyện văn bản. Vui lòng đổi sang mô hình Gemini văn bản (ví dụ: Gemini 3.5 Flash Lite).`;
+  }
+
+  // Rút gọn lỗi lạ để không tràn màn hình
+  return rawMsg.length > 220 ? rawMsg.slice(0, 220) + '...' : rawMsg;
+}
+
 export async function generateChatResponse(
   provider: 'google' | 'openrouter',
   apiKeys: string[],
@@ -92,13 +123,13 @@ Nhiệm vụ của bạn:
   // NHÁNH 1: GOOGLE GEMINI (Direct API)
   // ==========================================
   if (provider === 'google') {
+    const finalModelName = modelName.startsWith('models/') ? modelName.replace('models/', '') : modelName;
+
     for (let i = 0; i < apiKeys.length; i++) {
       let retries = 2; // Tự động thử lại 2 lần nếu bị 503 High Demand
       while (retries >= 0) {
         try {
           const genAI = new GoogleGenerativeAI(apiKeys[i]);
-          let finalModelName = modelName;
-          if (finalModelName.startsWith('models/')) finalModelName = finalModelName.replace('models/', '');
 
           const model = genAI.getGenerativeModel({ 
             model: finalModelName,
@@ -139,6 +170,13 @@ Nhiệm vụ của bạn:
           console.error(`Google API Error with key index ${i} (Retries left: ${retries}):`, error);
           lastError = error;
           const msg = (error.message || '').toLowerCase();
+
+          // Lỗi không phụ thuộc từng key (model không có Free Tier, đã khai tử, hoặc sai loại) -> dừng ngay
+          const isZeroQuota = (msg.includes('429') || msg.includes('quota')) && (msg.includes('limit: 0') || msg.includes('limit:0'));
+          const isModelUnsupported = msg.includes('404') || msg.includes('not found') || msg.includes('no longer available') || msg.includes('response modalities');
+          if (isZeroQuota || isModelUnsupported) {
+            throw new Error(formatGoogleError(error, finalModelName));
+          }
           
           if (msg.includes('503') || msg.includes('overloaded') || msg.includes('high demand') || msg.includes('fetch failed')) {
             if (retries > 0) {
@@ -147,6 +185,8 @@ Nhiệm vụ của bạn:
               retries--;
               continue; 
             }
+            // Quá tải toàn cục phía máy chủ Google -> dừng thay vì lặp qua tất cả key
+            throw new Error(formatGoogleError(error, finalModelName));
           }
           
           if ((msg.includes('429') || msg.includes('quota') || msg.includes('rate limit') || msg.includes('too many requests')) && i < apiKeys.length - 1) {
@@ -156,7 +196,7 @@ Nhiệm vụ của bạn:
         }
       }
     }
-    throw lastError;
+    throw new Error(formatGoogleError(lastError, finalModelName));
   }
 
   // ==========================================
